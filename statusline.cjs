@@ -43,9 +43,9 @@ const C_OUT_L = '\x1b[38;2;148;114;80m';             // amber label & unit
 // <60%: serene sky-ice ramp (selectable via AGY_BAR_THEME); 60~80%: warm amber; >=80%: soft coral-crimson
 const SKY_RAMPS = {
   sky: [
-    [186, 232, 252], // ice
-    [126, 206, 248], // pale azure
-    [84, 174, 236],  // airy blue
+    [148, 198, 226], // muted ice
+    [118, 178, 218], // soft azure
+    [92, 158, 206],  // calm slate-blue
   ],
   emerald: [
     [134, 239, 198], // mint
@@ -69,8 +69,26 @@ const RAMP_RED = [
   [228, 78, 92],   // crimson
 ];
 
-// Translucent metallic unfilled track (light-shade glyph with subtle sheen)
-const TRACK_HI = [152, 174, 200];
+// Quota bar low-glare sage-jade -> sand-amber -> terracotta ramps (distinct from context bar)
+const QUOTA_RAMP_LOW = [
+  [98, 168, 146],  // muted jade
+  [122, 186, 144], // sage green
+  [164, 192, 118], // soft olive-lime
+];
+const QUOTA_RAMP_MID = [
+  [214, 182, 102], // warm sand
+  [212, 154, 86],  // muted amber
+  [206, 128, 76],  // burnt sienna
+];
+const QUOTA_RAMP_HIGH = [
+  [216, 124, 98],  // terracotta
+  [210, 96, 98],   // muted coral
+  [196, 74, 86],   // brick red
+];
+
+// Translucent metallic unfilled tracks (neutral slate so empty cells stay quiet)
+const TRACK_HI = [136, 146, 162];
+const QUOTA_TRACK_HI = [108, 114, 124];
 
 function clamp(n, lo, hi) {
   return Math.max(lo, Math.min(hi, n));
@@ -96,16 +114,21 @@ function interpolateRamp(stops, pos) {
   ];
 }
 
-function pickThresholdRamp(pct) {
+function pickThresholdRamp(pct, variant = 'context') {
+  if (variant === 'quota') {
+    if (pct >= 80) return QUOTA_RAMP_HIGH;
+    if (pct >= 60) return QUOTA_RAMP_MID;
+    return QUOTA_RAMP_LOW;
+  }
   if (pct >= 80) return RAMP_RED;
   if (pct >= 60) return RAMP_YELLOW;
   const theme = String(process.env.AGY_BAR_THEME || process.env.CLAUDE_BAR || 'sky').toLowerCase();
   return SKY_RAMPS[theme] || SKY_RAMPS.sky;
 }
 
-function liftForLegibility(rgb) {
+function liftForLegibility(rgb, maxLift = 56) {
   const minCh = Math.min(rgb[0], rgb[1], rgb[2]);
-  const lift = clamp(210 - minCh, 18, 56) / 100;
+  const lift = clamp(210 - minCh, 14, maxLift) / 100;
   return [
     Math.round(rgb[0] + (255 - rgb[0]) * lift),
     Math.round(rgb[1] + (255 - rgb[1]) * lift),
@@ -116,11 +139,13 @@ function liftForLegibility(rgb) {
 /**
  * Render a bracketless, per-cell TrueColor gradient bar with a translucent metallic track.
  */
-function renderGradientBar(pct, width) {
+function renderGradientBar(pct, width, options = {}) {
+  const variant = options.variant || 'context';
+  const trackHi = variant === 'quota' ? QUOTA_TRACK_HI : TRACK_HI;
   const clamped = clamp(pct, 0, 100);
   const filled = clamp(Math.round((clamped / 100) * width), 0, width);
   const empty = width - filled;
-  const ramp = pickThresholdRamp(clamped);
+  const ramp = pickThresholdRamp(clamped, variant);
 
   let out = '';
   for (let i = 0; i < filled; i++) {
@@ -132,16 +157,16 @@ function renderGradientBar(pct, width) {
   if (empty > 0) {
     const span = empty > 1 ? empty - 1 : 1;
     for (let i = 0; i < empty; i++) {
-      const fade = 1 - (i * 0.4) / span;
-      const r = Math.round(TRACK_HI[0] * fade);
-      const g = Math.round(TRACK_HI[1] * fade);
-      const b = Math.round(TRACK_HI[2] * fade);
+      const fade = 1 - (i * 0.36) / span;
+      const r = Math.round(trackHi[0] * fade);
+      const g = Math.round(trackHi[1] * fade);
+      const b = Math.round(trackHi[2] * fade);
       out += `${fgRgb(r, g, b)}░`;
     }
   }
   out += RESET;
 
-  const pctRgb = liftForLegibility(interpolateRamp(ramp, clamped));
+  const pctRgb = liftForLegibility(interpolateRamp(ramp, clamped), variant === 'quota' ? 30 : 56);
   const pctColor = fgRgb(pctRgb[0], pctRgb[1], pctRgb[2], true);
   return { bar: out, pctColor };
 }
@@ -377,7 +402,7 @@ function checkGitStatusCached(cwd) {
 }
 
 function renderBranchWithStats(branch, stats, fallbackDirty) {
-  const branchStr = `${C_BRANCH}⎇ ${branch}${RESET}`;
+  const branchStr = `${C_BRANCH}${branch}${RESET}`;
   if (!stats || !stats.ok) {
     if (fallbackDirty === true) return `${branchStr}${C_DIRTY}*${RESET}`;
     if (fallbackDirty === false) return `${branchStr} ${C_CLEAN}clean${RESET}`;
@@ -796,7 +821,7 @@ function extractQuotaItems(data) {
 
     if (usedPct === null || !Number.isFinite(usedPct)) continue;
     const pctInt = clamp(Math.round(usedPct), 0, 100);
-    const { bar, pctColor } = renderGradientBar(pctInt, 5);
+    const { bar, pctColor } = renderGradientBar(pctInt, 5, { variant: 'quota' });
     const label = simplifyQuotaLabel(rawName);
     const countdown = formatResetDuration(obj);
     const resetSuffix = countdown ? ` ${C_UNIT}${countdown}${RESET}` : '';
