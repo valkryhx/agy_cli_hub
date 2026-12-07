@@ -6,6 +6,8 @@
 
 ## 渲染效果预览
 
+![agy_cli_hub 实机状态栏效果](show.png)
+
 **完整会话（带套餐与配额窗口）**：
 
 ```text
@@ -167,6 +169,7 @@ Windows PowerShell 测试（通过标准输入传入 JSON 文件或字符串）�
 | `install.sh` | macOS / Linux / Git Bash 一键安装脚本 |
 | `agy-token-hud-prompt.md` | HUD 字段设计与提示词参考文档 |
 | `develop_instruction.md` | 开发环境命令行规范说明 |
+| `show.png` | `agy` 底部状态栏实拍渲染效果截图 |
 
 ## 致谢
 
