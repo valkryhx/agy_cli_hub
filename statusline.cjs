@@ -800,10 +800,12 @@ function extractQuotaItems(data) {
     const label = simplifyQuotaLabel(rawName);
     const countdown = formatResetDuration(obj);
     const resetSuffix = countdown ? ` ${C_UNIT}${countdown}${RESET}` : '';
+    const omitLabelInFull = Boolean(countdown) && /^(5h|7d)$/i.test(label);
+    const labelPrefix = omitLabelInFull ? '' : `${C_LABEL}${label}${RESET} `;
 
     rendered.push({
       rawName,
-      full: `${C_LABEL}${label}${RESET} ${bar} ${pctColor}${pctInt}${RESET}${C_UNIT}%${RESET}${resetSuffix}`,
+      full: `${labelPrefix}${bar} ${pctColor}${pctInt}${RESET}${C_UNIT}%${RESET}${resetSuffix}`,
       compact: `${C_LABEL}${label}${RESET} ${pctColor}${pctInt}${RESET}${C_UNIT}%${RESET}`,
     });
   }
