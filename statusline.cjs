@@ -7,57 +7,70 @@ const os = require('os');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 
-// --- ANSI & TrueColor palette (inspired by claude-code-statusline) ---
+// --- ANSI & TrueColor palette (refined low-glare HUD aesthetic) ---
 const RESET = '\x1b[0m';
 const BOLD = '\x1b[1m';
-const DIM = '\x1b[2m';
-const SEP = '\x1b[90m│\x1b[0m';
-const DOT = '\x1b[90m·\x1b[0m';
+const SEP = '\x1b[38;2;68;74;90m│\x1b[0m';
+const DOT = '\x1b[38;2;84;92;110m·\x1b[0m';
+const C_CHROME = '\x1b[38;2;92;100;118m';
 
-const C_DIR = '\x1b[1m\x1b[38;2;130;170;255m';      // soft bold blue
-const C_BRANCH = '\x1b[1m\x1b[38;2;148;226;213m';   // bold teal
-const C_CLEAN = '\x1b[38;2;110;136;132m';           // dim teal for 'clean' / 'no git'
-const C_DIRTY = '\x1b[38;2;250;204;21m';            // warm yellow '*' / '?untracked'
-const C_ADD = '\x1b[32m';                           // green '+added'
-const C_DEL = '\x1b[31m';                           // red '-deleted'
-const C_MODEL = '\x1b[1m\x1b[38;2;125;211;252m';    // bold sky cyan
-const C_EFFORT = '\x1b[38;2;196;167;231m';          // soft lavender
-const C_PLAN = '\x1b[1m\x1b[38;2;196;167;231m';     // bold lavender
-const C_CREDITS_L = '\x1b[38;2;156;132;82m';        // muted amber label
-const C_CREDITS_V = '\x1b[1m\x1b[38;2;250;204;21m'; // bold yellow value
-const C_LABEL = '\x1b[38;2;134;142;156m';           // quiet neutral label
-const C_HIT_LABEL = '\x1b[38;2;118;124;134m';       // dim neutral caption for 'hit'
-const C_UNIT = '\x1b[38;2;128;136;148m';            // dim unit/countdown
-const C_MUTED = '\x1b[90m';                         // fallback grey
+const C_DIR_PARENT = '\x1b[38;2;120;134;160m';         // quiet slate blue for parent path
+const C_DIR = '\x1b[1m\x1b[38;2;196;214;245m';        // crisp soft ice-white for leaf dir
+const C_BRANCH = '\x1b[1m\x1b[38;2;126;216;200m';     // calm bold teal
+const C_CLEAN = '\x1b[38;2;98;124;122m';              // muted teal-grey for 'clean' / 'no git'
+const C_DIRTY = '\x1b[38;2;236;194;102m';             // soft amber '*'/ '?untracked'
+const C_ADD = '\x1b[38;2;110;214;152m';               // soft mint '+added'
+const C_DEL = '\x1b[38;2;236;118;128m';               // soft coral '-deleted'
+const C_MODEL = '\x1b[1m\x1b[38;2;138;208;248m';      // clear sky cyan
+const C_EFFORT = '\x1b[38;2;186;162;234m';            // soft lavender
+const C_PLAN = '\x1b[1m\x1b[38;2;196;167;231m';       // bold lavender
+const C_CREDITS_L = '\x1b[38;2;176;146;86m';          // warm muted gold icon
+const C_CREDITS_V = '\x1b[1m\x1b[38;2;248;206;108m';  // bold soft gold value
+const C_LABEL = '\x1b[38;2;134;142;158m';             // quiet neutral label
+const C_HIT_LABEL = '\x1b[38;2;116;124;138m';         // dim neutral caption for 'hit'
+const C_UNIT = '\x1b[38;2;122;130;148m';              // dim unit/countdown
+const C_MUTED = '\x1b[38;2;100;108;124m';             // fallback slate grey
 
-// Per-call token trio (cache / in / out) with three-weight hues (inspired by claude-code-statusline)
-const C_CACHE_V = '\x1b[1m\x1b[38;2;176;226;240m'; // aqua bold value
-const C_CACHE_L = '\x1b[38;2;74;116;130m';          // aqua label & unit
-const C_IN_V = '\x1b[1m\x1b[38;2;198;204;255m';    // periwinkle bold value
-const C_IN_L = '\x1b[38;2;88;96;148m';             // periwinkle label & unit
-const C_OUT_V = '\x1b[1m\x1b[38;2;250;212;172m';   // amber bold value
-const C_OUT_L = '\x1b[38;2;140;106;72m';           // amber label & unit
+// Per-call token trio (cache / in / out) with three-weight hues
+const C_CACHE_V = '\x1b[1m\x1b[38;2;176;226;240m';   // aqua bold value
+const C_CACHE_L = '\x1b[38;2;82;126;142m';            // aqua label & unit
+const C_IN_V = '\x1b[1m\x1b[38;2;198;204;255m';      // periwinkle bold value
+const C_IN_L = '\x1b[38;2;96;106;158m';               // periwinkle label & unit
+const C_OUT_V = '\x1b[1m\x1b[38;2;250;212;172m';     // amber bold value
+const C_OUT_L = '\x1b[38;2;148;114;80m';             // amber label & unit
 
 // Threshold-aware multi-stop TrueColor ramps (used percentage 0..100):
-// <60%: mint -> emerald -> lime-teal; 60~80%: amber -> gold; >=80%: coral -> crimson
-const RAMP_GREEN = [
-  [110, 231, 183], // mint
-  [74, 222, 128],  // soft green
-  [163, 230, 53],  // fresh lime
-];
+// <60%: serene sky-ice ramp (selectable via AGY_BAR_THEME); 60~80%: warm amber; >=80%: soft coral-crimson
+const SKY_RAMPS = {
+  sky: [
+    [186, 232, 252], // ice
+    [126, 206, 248], // pale azure
+    [84, 174, 236],  // airy blue
+  ],
+  emerald: [
+    [134, 239, 198], // mint
+    [92, 222, 152],  // soft emerald
+    [146, 226, 108], // fresh lime
+  ],
+  aurora: [
+    [110, 231, 183], // mint
+    [104, 196, 248], // sky
+    [164, 142, 246], // indigo-orchid
+  ],
+};
 const RAMP_YELLOW = [
-  [253, 224, 71],  // warm yellow
-  [251, 191, 36],  // amber
-  [245, 158, 11],  // deep amber
+  [250, 218, 114], // warm yellow
+  [246, 186, 84],  // amber
+  [238, 152, 62],  // deep amber
 ];
 const RAMP_RED = [
-  [251, 146, 60],  // coral orange
-  [248, 113, 113], // soft red
-  [239, 68, 68],   // crimson
+  [248, 148, 112], // coral orange
+  [242, 112, 114], // soft coral
+  [228, 78, 92],   // crimson
 ];
 
 // Translucent metallic unfilled track (light-shade glyph with subtle sheen)
-const TRACK_HI = [176, 196, 218];
+const TRACK_HI = [152, 174, 200];
 
 function clamp(n, lo, hi) {
   return Math.max(lo, Math.min(hi, n));
@@ -86,7 +99,8 @@ function interpolateRamp(stops, pos) {
 function pickThresholdRamp(pct) {
   if (pct >= 80) return RAMP_RED;
   if (pct >= 60) return RAMP_YELLOW;
-  return RAMP_GREEN;
+  const theme = String(process.env.AGY_BAR_THEME || process.env.CLAUDE_BAR || 'sky').toLowerCase();
+  return SKY_RAMPS[theme] || SKY_RAMPS.sky;
 }
 
 function liftForLegibility(rgb) {
@@ -100,8 +114,7 @@ function liftForLegibility(rgb) {
 }
 
 /**
- * Render a per-cell TrueColor gradient bar with a metallic unfilled track.
- * Color zone follows the overall percentage threshold (<60 green, 60-80 yellow, >=80 red).
+ * Render a bracketless, per-cell TrueColor gradient bar with a translucent metallic track.
  */
 function renderGradientBar(pct, width) {
   const clamped = clamp(pct, 0, 100);
@@ -109,7 +122,7 @@ function renderGradientBar(pct, width) {
   const empty = width - filled;
   const ramp = pickThresholdRamp(clamped);
 
-  let out = '[';
+  let out = '';
   for (let i = 0; i < filled; i++) {
     // Position along the full bar width so lower fill stays cooler in the ramp.
     const cellPos = ((i + 1) / width) * 100;
@@ -119,14 +132,14 @@ function renderGradientBar(pct, width) {
   if (empty > 0) {
     const span = empty > 1 ? empty - 1 : 1;
     for (let i = 0; i < empty; i++) {
-      const fade = 1 - (i * 0.38) / span;
+      const fade = 1 - (i * 0.4) / span;
       const r = Math.round(TRACK_HI[0] * fade);
       const g = Math.round(TRACK_HI[1] * fade);
       const b = Math.round(TRACK_HI[2] * fade);
       out += `${fgRgb(r, g, b)}░`;
     }
   }
-  out += `${RESET}]`;
+  out += RESET;
 
   const pctRgb = liftForLegibility(interpolateRamp(ramp, clamped));
   const pctColor = fgRgb(pctRgb[0], pctRgb[1], pctRgb[2], true);
@@ -164,9 +177,15 @@ function visualWidth(s) {
   return w;
 }
 
-function joinGroups(groups, separator = SEP) {
+function joinGroups(groups, separator = SEP, gap = '  ') {
   const valid = groups.filter((g) => g && g.length > 0);
-  return valid.join(` ${separator} `);
+  return valid.join(`${gap}${separator}${gap}`);
+}
+
+function padRightVisual(str, targetWidth) {
+  const w = visualWidth(str);
+  if (w >= targetWidth) return str;
+  return str + ' '.repeat(targetWidth - w);
 }
 
 function toPlatformPath(p) {
@@ -208,7 +227,13 @@ function formatDirectory(data) {
     }
     const rel = curNorm.slice(projNorm.length + 1);
     const display = `${projName}/${rel}`;
-    return { text: display, render: `${C_DIR}${display}${RESET}` };
+    const slashIdx = display.lastIndexOf('/');
+    const parentPart = display.slice(0, slashIdx + 1);
+    const leafPart = display.slice(slashIdx + 1);
+    return {
+      text: display,
+      render: `${C_DIR_PARENT}${parentPart}${RESET}${C_DIR}${leafPart}${RESET}`,
+    };
   }
 
   const base = path.basename(rawCurrent.replace(/[\\/]+$/, '')) || '~';
@@ -361,12 +386,12 @@ function renderBranchWithStats(branch, stats, fallbackDirty) {
 
   const { added, deleted, untracked } = stats;
   if (untracked > 0) {
-    return `${branchStr} ${C_ADD}+${added}${RESET}${DIM}/${RESET}${C_DEL}-${deleted}${RESET} ${C_DIRTY}?${untracked}${RESET}`;
+    return `${branchStr} ${C_ADD}+${added}${RESET}${C_CHROME}/${RESET}${C_DEL}-${deleted}${RESET} ${C_DIRTY}?${untracked}${RESET}`;
   }
   if (added === 0 && deleted === 0) {
     return `${branchStr} ${C_CLEAN}clean${RESET}`;
   }
-  return `${branchStr} ${C_ADD}+${added}${RESET}${DIM}/${RESET}${C_DEL}-${deleted}${RESET}`;
+  return `${branchStr} ${C_ADD}+${added}${RESET}${C_CHROME}/${RESET}${C_DEL}-${deleted}${RESET}`;
 }
 
 function getGitInfo(data) {
@@ -433,7 +458,7 @@ function formatModel(data) {
   if (!effort) return { full: baseRender, short: baseRender };
 
   return {
-    full: `${baseRender} ${C_MUTED}-${RESET} ${C_EFFORT}${effort}${RESET}`,
+    full: `${baseRender} ${C_CHROME}·${RESET} ${C_EFFORT}${effort}${RESET}`,
     short: baseRender,
   };
 }
@@ -464,9 +489,9 @@ function renderTokenWeighted(n, valColor, unitColor) {
 }
 
 function renderTokenPair(usedTokens, totalTokens) {
-  const usedStr = renderTokenWeighted(usedTokens, BOLD, C_UNIT);
+  const usedStr = renderTokenWeighted(usedTokens, '\x1b[1m\x1b[38;2;226;232;244m', C_UNIT);
   const totalStr = renderTokenWeighted(totalTokens, C_UNIT, C_UNIT);
-  return `${usedStr}${DIM}/${RESET}${totalStr}`;
+  return `${usedStr}${C_CHROME}/${RESET}${totalStr}`;
 }
 
 function resolveContextBudget(catalogSize) {
@@ -523,17 +548,17 @@ function formatContext(data) {
   }
 
   if (usedPct === null || !Number.isFinite(usedPct)) {
-    return `${C_MUTED}ctx: --${RESET}`;
+    return `${C_MUTED}ctx --${RESET}`;
   }
 
   const pctInt = clamp(Math.round(usedPct), 0, 100);
-  const { bar, pctColor } = renderGradientBar(pctInt, 10);
+  const { bar, pctColor } = renderGradientBar(pctInt, 12);
 
   let suffix = '';
   if (usedTokens !== null && Number.isFinite(usedTokens) && size > 0) {
-    suffix = ` ${C_UNIT}(${RESET}${renderTokenPair(usedTokens, size)}${C_UNIT})${RESET}`;
+    suffix = `  ${renderTokenPair(usedTokens, size)}`;
   } else if (usedTokens !== null && Number.isFinite(usedTokens)) {
-    suffix = ` ${C_UNIT}(${RESET}${renderTokenWeighted(usedTokens, BOLD, C_UNIT)}${C_UNIT})${RESET}`;
+    suffix = `  ${renderTokenWeighted(usedTokens, '\x1b[1m\x1b[38;2;226;232;244m', C_UNIT)}`;
   }
 
   return `${bar} ${pctColor}${pctInt}${RESET}${C_UNIT}%${RESET}${suffix}`;
@@ -641,14 +666,14 @@ function formatCacheHit(data, ioStats) {
   let valColor;
   let unitColor;
   if (hitInt >= 95) {
-    valColor = '\x1b[1m\x1b[32m';
-    unitColor = '\x1b[38;2;96;150;96m';
+    valColor = '\x1b[1m\x1b[38;2;106;218;148m';
+    unitColor = '\x1b[38;2;78;140;102m';
   } else if (hitInt >= 80) {
-    valColor = '\x1b[1m\x1b[38;2;226;184;88m';
-    unitColor = '\x1b[38;2;150;122;58m';
+    valColor = '\x1b[1m\x1b[38;2;236;190;96m';
+    unitColor = '\x1b[38;2;148;120;62m';
   } else {
-    valColor = '\x1b[1m\x1b[38;2;232;112;112m';
-    unitColor = '\x1b[38;2;152;74;74m';
+    valColor = '\x1b[1m\x1b[38;2;236;118;122m';
+    unitColor = '\x1b[38;2;148;78;82m';
   }
 
   let out = `${C_HIT_LABEL}hit${RESET} ${valColor}${hitInt}${RESET}${unitColor}%${RESET}`;
@@ -771,15 +796,15 @@ function extractQuotaItems(data) {
 
     if (usedPct === null || !Number.isFinite(usedPct)) continue;
     const pctInt = clamp(Math.round(usedPct), 0, 100);
-    const { bar, pctColor } = renderGradientBar(pctInt, 8);
+    const { bar, pctColor } = renderGradientBar(pctInt, 5);
     const label = simplifyQuotaLabel(rawName);
     const countdown = formatResetDuration(obj);
-    const resetSuffix = countdown ? ` ${C_UNIT}(${countdown})${RESET}` : '';
+    const resetSuffix = countdown ? ` ${C_UNIT}${countdown}${RESET}` : '';
 
     rendered.push({
       rawName,
       full: `${C_LABEL}${label}${RESET} ${bar} ${pctColor}${pctInt}${RESET}${C_UNIT}%${RESET}${resetSuffix}`,
-      compact: `${C_LABEL}${label}${RESET} ${pctColor}${pctInt}%${RESET}`,
+      compact: `${C_LABEL}${label}${RESET} ${pctColor}${pctInt}${RESET}${C_UNIT}%${RESET}`,
     });
   }
   return rendered;
@@ -798,38 +823,70 @@ function formatCredits(data) {
 
   if (remaining === null || !Number.isFinite(remaining)) return '';
   const valStr = Number.isInteger(remaining) ? String(remaining) : remaining.toFixed(1).replace(/\.0$/, '');
-  return `${C_CREDITS_L}Credits:${RESET} ${C_CREDITS_V}${valStr}${RESET}`;
+  return `${C_CREDITS_L}✦${RESET} ${C_CREDITS_V}${valStr}${RESET}`;
 }
 
-// --- Responsive assembly ---
+// --- Responsive two-row Swiss-grid assembly ---
+function alignGridRows(cols1, cols2, termCols) {
+  const active1 = cols1.filter(Boolean);
+  const active2 = cols2.filter(Boolean);
+
+  // Try vertical column alignment when both rows have at least 2 active columns
+  if (active1.length >= 2 && active2.length >= 2) {
+    const alignCount = Math.min(active1.length, active2.length) - 1; // align separator boundaries
+    const widths = [];
+    for (let i = 0; i < alignCount; i++) {
+      widths.push(Math.max(visualWidth(active1[i]), visualWidth(active2[i])));
+    }
+    const padded1 = active1.map((c, i) => (i < alignCount ? padRightVisual(c, widths[i]) : c));
+    const padded2 = active2.map((c, i) => (i < alignCount ? padRightVisual(c, widths[i]) : c));
+    const alignedL1 = joinGroups(padded1, SEP, '  ');
+    const alignedL2 = joinGroups(padded2, SEP, '  ');
+
+    if (termCols === 0 || (visualWidth(alignedL1) <= termCols && visualWidth(alignedL2) <= termCols)) {
+      return { line1: alignedL1, line2: alignedL2 };
+    }
+  }
+
+  return {
+    line1: joinGroups(active1, SEP, '  '),
+    line2: joinGroups(active2, SEP, '  '),
+  };
+}
+
 function buildOutput(data) {
   const termCols = Number(process.stdout.columns || process.env.COLUMNS || 0) || 0;
 
-  // Line 1 components
+  // Line 1 logical columns: [workspace + git] | [model · effort] | [context bar]
   const dirObj = formatDirectory(data);
   const dirFull = dirObj.render;
   const dirShortText = path.basename(dirObj.text) || dirObj.text;
-  const dirShort = `${C_DIR}…/${dirShortText}${RESET}`;
+  const dirShort = `${C_DIR_PARENT}…/${RESET}${C_DIR}${dirShortText}${RESET}`;
 
   const gitStr = getGitInfo(data);
   const modelObj = formatModel(data);
   const ctxStr = formatContext(data);
 
-  let line1 = joinGroups([dirFull, gitStr, modelObj.full, ctxStr]);
-  if (termCols > 0 && visualWidth(line1) > termCols && dirObj.text.includes('/')) {
-    line1 = joinGroups([dirShort, gitStr, modelObj.full, ctxStr]);
+  const wsFull = [dirFull, gitStr].filter(Boolean).join('  ');
+  const wsShort = [dirShort, gitStr].filter(Boolean).join('  ');
+
+  let r1Cols = [wsFull, modelObj.full, ctxStr];
+  const line1Width = (cols) => visualWidth(joinGroups(cols.filter(Boolean), SEP, '  '));
+
+  if (termCols > 0 && line1Width(r1Cols) > termCols && dirObj.text.includes('/')) {
+    r1Cols = [wsShort, modelObj.full, ctxStr];
   }
-  if (termCols > 0 && visualWidth(line1) > termCols) {
-    line1 = joinGroups([gitStr, modelObj.full, ctxStr]);
+  if (termCols > 0 && line1Width(r1Cols) > termCols) {
+    r1Cols = [gitStr, modelObj.full, ctxStr];
   }
-  if (termCols > 0 && visualWidth(line1) > termCols) {
-    line1 = joinGroups([gitStr, modelObj.short, ctxStr]);
+  if (termCols > 0 && line1Width(r1Cols) > termCols) {
+    r1Cols = [gitStr, modelObj.short, ctxStr];
   }
-  if (termCols > 0 && visualWidth(line1) > termCols) {
-    line1 = joinGroups([modelObj.short, ctxStr]);
+  if (termCols > 0 && line1Width(r1Cols) > termCols) {
+    r1Cols = [modelObj.short, ctxStr];
   }
 
-  // Line 2 components
+  // Line 2 logical columns
   const planStr = formatPlanTier(data);
   const ioStats = extractIoStats(data);
   const ioStr = ioStats.render;
@@ -837,49 +894,64 @@ function buildOutput(data) {
   const quotaItems = extractQuotaItems(data);
   const creditsStr = formatCredits(data);
 
-  function assembleLine2({ includeIo = true, includeHit = true, quotaMode = 'full', includeCredits = true } = {}) {
-    const detailItems = [];
-    if (quotaMode === 'full') {
-      detailItems.push(...quotaItems.map((q) => q.full));
-    } else if (quotaMode === 'compact') {
-      detailItems.push(...quotaItems.map((q) => q.compact));
-    } else if (quotaMode === 'primary') {
-      detailItems.push(...quotaItems.slice(0, 2).map((q) => q.compact));
+  function buildLine2Cols({ includeIo = true, includeHit = true, quotaMode = 'full', includeCredits = true } = {}) {
+    const accountItems = [planStr, includeCredits ? creditsStr : ''].filter(Boolean);
+    const accountCol = accountItems.join(` ${DOT} `);
+
+    const telemetryItems = [includeIo ? ioStr : '', includeHit ? hitStr : ''].filter(Boolean);
+
+    const quotaRendered =
+      quotaMode === 'full'
+        ? quotaItems.map((q) => q.full)
+        : quotaMode === 'compact'
+          ? quotaItems.map((q) => q.compact)
+          : quotaMode === 'primary'
+            ? quotaItems.slice(0, 2).map((q) => q.compact)
+            : [];
+    const quotaCol = quotaRendered.join(` ${DOT} `);
+
+    if (!accountCol && !quotaCol) {
+      if (telemetryItems.length === 0) {
+        return [`${C_MUTED}quota /usage${RESET}`];
+      }
+      // When no account/quota info exists, align [cache/in/out] | [hit] with row 1's first separator
+      return telemetryItems;
     }
-    if (includeCredits && creditsStr) detailItems.push(creditsStr);
-    const quotaDetail = detailItems.join(` ${DOT} `);
-    return joinGroups([
-      planStr,
-      includeIo ? ioStr : '',
-      includeHit ? hitStr : '',
-      quotaDetail,
-    ]);
+
+    const telemetryCol = telemetryItems.join(` ${DOT} `);
+    return [accountCol, telemetryCol, quotaCol];
   }
 
-  let line2 = '';
-  if (!planStr && !ioStr && !hitStr && quotaItems.length === 0 && !creditsStr) {
-    line2 = `${C_MUTED}quota: /usage${RESET}`;
-  } else {
-    line2 = assembleLine2({ includeIo: true, includeHit: true, quotaMode: 'full', includeCredits: true });
+  let r2Cols = buildLine2Cols({ includeIo: true, includeHit: true, quotaMode: 'full', includeCredits: true });
+  const line2Width = (cols) => visualWidth(joinGroups(cols.filter(Boolean), SEP, '  '));
 
-    // Graceful degradation on narrow terminals
-    if (termCols > 0 && visualWidth(line2) > termCols && creditsStr) {
-      line2 = assembleLine2({ includeIo: true, includeHit: true, quotaMode: 'full', includeCredits: false });
-    }
-    if (termCols > 0 && visualWidth(line2) > termCols && quotaItems.length > 0) {
-      line2 = assembleLine2({ includeIo: true, includeHit: true, quotaMode: 'compact', includeCredits: false });
-    }
-    if (termCols > 0 && visualWidth(line2) > termCols && quotaItems.length > 2) {
-      line2 = assembleLine2({ includeIo: true, includeHit: true, quotaMode: 'primary', includeCredits: false });
-    }
-    if (termCols > 0 && visualWidth(line2) > termCols && ioStr) {
-      line2 = assembleLine2({ includeIo: false, includeHit: true, quotaMode: quotaItems.length > 2 ? 'primary' : 'compact', includeCredits: false });
-    }
-    if (termCols > 0 && visualWidth(line2) > termCols && hitStr) {
-      line2 = assembleLine2({ includeIo: false, includeHit: false, quotaMode: quotaItems.length > 2 ? 'primary' : 'compact', includeCredits: false });
-    }
+  if (termCols > 0 && line2Width(r2Cols) > termCols && creditsStr) {
+    r2Cols = buildLine2Cols({ includeIo: true, includeHit: true, quotaMode: 'full', includeCredits: false });
+  }
+  if (termCols > 0 && line2Width(r2Cols) > termCols && quotaItems.length > 0) {
+    r2Cols = buildLine2Cols({ includeIo: true, includeHit: true, quotaMode: 'compact', includeCredits: false });
+  }
+  if (termCols > 0 && line2Width(r2Cols) > termCols && quotaItems.length > 2) {
+    r2Cols = buildLine2Cols({ includeIo: true, includeHit: true, quotaMode: 'primary', includeCredits: false });
+  }
+  if (termCols > 0 && line2Width(r2Cols) > termCols && ioStr) {
+    r2Cols = buildLine2Cols({
+      includeIo: false,
+      includeHit: true,
+      quotaMode: quotaItems.length > 2 ? 'primary' : 'compact',
+      includeCredits: false,
+    });
+  }
+  if (termCols > 0 && line2Width(r2Cols) > termCols && hitStr) {
+    r2Cols = buildLine2Cols({
+      includeIo: false,
+      includeHit: false,
+      quotaMode: quotaItems.length > 2 ? 'primary' : 'compact',
+      includeCredits: false,
+    });
   }
 
+  const { line1, line2 } = alignGridRows(r1Cols, r2Cols, termCols);
   return `${line1}\n${line2}\n`;
 }
 
@@ -914,7 +986,7 @@ function main() {
   try {
     process.stdout.write(buildOutput(data));
   } catch {
-    process.stdout.write(`${C_DIR}~${RESET} ${SEP} ${C_MUTED}ctx: --${RESET}\n${C_MUTED}quota: /usage${RESET}\n`);
+    process.stdout.write(`${C_DIR}~${RESET}  ${SEP}  ${C_MUTED}ctx --${RESET}\n${C_MUTED}quota /usage${RESET}\n`);
   }
   process.exit(0);
 }
