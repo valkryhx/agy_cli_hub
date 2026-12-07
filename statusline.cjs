@@ -16,15 +16,27 @@ const DOT = '\x1b[90m·\x1b[0m';
 
 const C_DIR = '\x1b[1m\x1b[38;2;130;170;255m';      // soft bold blue
 const C_BRANCH = '\x1b[1m\x1b[38;2;148;226;213m';   // bold teal
-const C_DIRTY = '\x1b[38;2;250;204;21m';            // warm yellow '*'
+const C_CLEAN = '\x1b[38;2;110;136;132m';           // dim teal for 'clean' / 'no git'
+const C_DIRTY = '\x1b[38;2;250;204;21m';            // warm yellow '*' / '?untracked'
+const C_ADD = '\x1b[32m';                           // green '+added'
+const C_DEL = '\x1b[31m';                           // red '-deleted'
 const C_MODEL = '\x1b[1m\x1b[38;2;125;211;252m';    // bold sky cyan
 const C_EFFORT = '\x1b[38;2;196;167;231m';          // soft lavender
 const C_PLAN = '\x1b[1m\x1b[38;2;196;167;231m';     // bold lavender
 const C_CREDITS_L = '\x1b[38;2;156;132;82m';        // muted amber label
 const C_CREDITS_V = '\x1b[1m\x1b[38;2;250;204;21m'; // bold yellow value
 const C_LABEL = '\x1b[38;2;134;142;156m';           // quiet neutral label
+const C_HIT_LABEL = '\x1b[38;2;118;124;134m';       // dim neutral caption for 'hit'
 const C_UNIT = '\x1b[38;2;128;136;148m';            // dim unit/countdown
 const C_MUTED = '\x1b[90m';                         // fallback grey
+
+// Per-call token trio (cache / in / out) with three-weight hues (inspired by claude-code-statusline)
+const C_CACHE_V = '\x1b[1m\x1b[38;2;176;226;240m'; // aqua bold value
+const C_CACHE_L = '\x1b[38;2;74;116;130m';          // aqua label & unit
+const C_IN_V = '\x1b[1m\x1b[38;2;198;204;255m';    // periwinkle bold value
+const C_IN_L = '\x1b[38;2;88;96;148m';             // periwinkle label & unit
+const C_OUT_V = '\x1b[1m\x1b[38;2;250;212;172m';   // amber bold value
+const C_OUT_L = '\x1b[38;2;140;106;72m';           // amber label & unit
 
 // Threshold-aware multi-stop TrueColor ramps (used percentage 0..100):
 // <60%: mint -> emerald -> lime-teal; 60~80%: amber -> gold; >=80%: coral -> crimson
@@ -250,58 +262,140 @@ function readGitBranchFast(cwd) {
   return '';
 }
 
-function checkGitDirtyCached(cwd) {
+function parseNumstatTotals(numstatOut) {
+  let added = 0;
+  let deleted = 0;
+  if (!numstatOut) return { added, deleted };
+  const lines = numstatOut.split(/\r?\n/);
+  for (const line of lines) {
+    if (!line) continue;
+    const parts = line.split('\t');
+    if (parts.length < 2) continue;
+    const a = Number(parts[0]);
+    const d = Number(parts[1]);
+    if (Number.isFinite(a) && a >= 0) added += a;
+    if (Number.isFinite(d) && d >= 0) deleted += d;
+  }
+  return { added, deleted };
+}
+
+function checkGitStatusCached(cwd) {
   const hash = crypto.createHash('sha1').update(cwd).digest('hex').slice(0, 12);
-  const cachePath = path.join(os.tmpdir(), `agy-statusline-git-${hash}.cache`);
+  const cachePath = path.join(os.tmpdir(), `agy-statusline-git-v2-${hash}.cache`);
   const now = Date.now();
   const ttlMs = 5000;
 
-  let prevDirty = false;
+  let prev = { added: 0, deleted: 0, untracked: 0, ok: false };
   try {
     const raw = fs.readFileSync(cachePath, 'utf8');
     const parsed = JSON.parse(raw);
-    if (typeof parsed.dirty === 'boolean') prevDirty = parsed.dirty;
-    if (typeof parsed.ts === 'number' && now - parsed.ts < ttlMs) {
-      return prevDirty;
+    if (parsed && typeof parsed === 'object') {
+      prev = {
+        added: Number(parsed.added || 0),
+        deleted: Number(parsed.deleted || 0),
+        untracked: Number(parsed.untracked || 0),
+        ok: Boolean(parsed.ok),
+      };
+      if (typeof parsed.ts === 'number' && now - parsed.ts < ttlMs) {
+        return prev;
+      }
     }
   } catch {
     // cache miss or invalid
   }
 
-  let dirty = prevDirty;
+  let next = { ...prev };
   try {
-    const out = execFileSync(
+    let numstat = '';
+    try {
+      numstat = execFileSync(
+        'git',
+        ['--no-optional-locks', '-C', cwd, 'diff', '--numstat', 'HEAD'],
+        { timeout: 250, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+      );
+    } catch {
+      // Unborn HEAD (fresh `git init` before first commit): combine staged + unstaged numstat
+      const staged = execFileSync(
+        'git',
+        ['--no-optional-locks', '-C', cwd, 'diff', '--cached', '--numstat'],
+        { timeout: 250, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+      );
+      const unstaged = execFileSync(
+        'git',
+        ['--no-optional-locks', '-C', cwd, 'diff', '--numstat'],
+        { timeout: 250, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+      );
+      numstat = `${staged}\n${unstaged}`;
+    }
+    const { added, deleted } = parseNumstatTotals(numstat);
+
+    const untrackedOut = execFileSync(
       'git',
-      ['--no-optional-locks', '-C', cwd, 'status', '--porcelain', '--untracked-files=no'],
+      ['--no-optional-locks', '-C', cwd, 'ls-files', '--others', '--exclude-standard'],
       { timeout: 250, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
     );
-    dirty = out.trim().length > 0;
+    const untracked = untrackedOut
+      .split(/\r?\n/)
+      .filter((l) => l.length > 0).length;
+
+    next = { added, deleted, untracked, ok: true };
   } catch {
-    // On timeout or error, keep prevDirty and refresh timestamp
+    // On timeout or error, keep prev stats and refresh timestamp
   }
 
   try {
-    fs.writeFileSync(cachePath, JSON.stringify({ ts: now, dirty }), 'utf8');
+    fs.writeFileSync(cachePath, JSON.stringify({ ts: now, ...next }), 'utf8');
   } catch {
     // ignore cache write failure
   }
-  return dirty;
+  return next;
+}
+
+function renderBranchWithStats(branch, stats, fallbackDirty) {
+  const branchStr = `${C_BRANCH}⎇ ${branch}${RESET}`;
+  if (!stats || !stats.ok) {
+    if (fallbackDirty === true) return `${branchStr}${C_DIRTY}*${RESET}`;
+    if (fallbackDirty === false) return `${branchStr} ${C_CLEAN}clean${RESET}`;
+    return branchStr;
+  }
+
+  const { added, deleted, untracked } = stats;
+  if (untracked > 0) {
+    return `${branchStr} ${C_ADD}+${added}${RESET}${DIM}/${RESET}${C_DEL}-${deleted}${RESET} ${C_DIRTY}?${untracked}${RESET}`;
+  }
+  if (added === 0 && deleted === 0) {
+    return `${branchStr} ${C_CLEAN}clean${RESET}`;
+  }
+  return `${branchStr} ${C_ADD}+${added}${RESET}${DIM}/${RESET}${C_DEL}-${deleted}${RESET}`;
 }
 
 function getGitInfo(data) {
+  const cwd = toPlatformPath((data.workspace && data.workspace.current_dir) || data.cwd || '');
   const vcs = data.vcs;
   if (vcs && typeof vcs === 'object' && vcs.branch) {
-    const dirtyStar = vcs.dirty ? `${C_DIRTY}*${RESET}` : '';
-    return `${C_BRANCH}⎇ ${vcs.branch}${RESET}${dirtyStar}`;
+    const hasInlineStats =
+      vcs.added !== undefined || vcs.deleted !== undefined || vcs.untracked !== undefined;
+    if (hasInlineStats) {
+      return renderBranchWithStats(
+        vcs.branch,
+        {
+          added: Number(vcs.added || 0),
+          deleted: Number(vcs.deleted || 0),
+          untracked: Number(vcs.untracked || 0),
+          ok: true,
+        },
+        vcs.dirty
+      );
+    }
+    const localStats = cwd ? checkGitStatusCached(cwd) : null;
+    return renderBranchWithStats(vcs.branch, localStats, vcs.dirty);
   }
 
-  const cwd = toPlatformPath((data.workspace && data.workspace.current_dir) || data.cwd || '');
-  if (!cwd) return '';
+  if (!cwd) return `${C_CLEAN}no git${RESET}`;
   const branch = readGitBranchFast(cwd);
-  if (!branch) return '';
-  const dirty = checkGitDirtyCached(cwd);
-  const dirtyStar = dirty ? `${C_DIRTY}*${RESET}` : '';
-  return `${C_BRANCH}⎇ ${branch}${RESET}${dirtyStar}`;
+  if (!branch) return `${C_CLEAN}no git${RESET}`;
+  const stats = checkGitStatusCached(cwd);
+  return renderBranchWithStats(branch, stats, undefined);
 }
 
 // --- Model & Reasoning Effort ---
@@ -310,6 +404,7 @@ function formatModel(data) {
   let name = modelObj.display_name || modelObj.id || (typeof data.model === 'string' ? data.model : '');
   let effort =
     modelObj.effort ||
+    modelObj.thinking_level ||
     data.thinking_level ||
     (data.effort && data.effort.level) ||
     '';
@@ -355,20 +450,35 @@ function formatTokenCount(n) {
   }
   if (n >= 1_000) {
     const val = n / 1_000;
-    const str = val >= 100
-      ? String(Math.round(val))
-      : val.toFixed(1).replace(/\.0$/, '');
+    const str = val.toFixed(1).replace(/\.0$/, '');
+    if (str === '1000') return { num: '1', unit: 'M' };
     return { num: str, unit: 'k' };
   }
   return { num: String(Math.round(n)), unit: '' };
 }
 
+function renderTokenWeighted(n, valColor, unitColor) {
+  const { num, unit } = formatTokenCount(n);
+  if (!unit) return `${valColor}${num}${RESET}`;
+  return `${valColor}${num}${RESET}${unitColor}${unit}${RESET}`;
+}
+
 function renderTokenPair(usedTokens, totalTokens) {
-  const u = formatTokenCount(usedTokens);
-  const t = formatTokenCount(totalTokens);
-  const usedStr = `${BOLD}${u.num}${RESET}${C_UNIT}${u.unit}${RESET}`;
-  const totalStr = `${C_UNIT}${t.num}${t.unit}${RESET}`;
+  const usedStr = renderTokenWeighted(usedTokens, BOLD, C_UNIT);
+  const totalStr = renderTokenWeighted(totalTokens, C_UNIT, C_UNIT);
   return `${usedStr}${DIM}/${RESET}${totalStr}`;
+}
+
+function resolveContextBudget(catalogSize) {
+  const envVal = Number(
+    process.env.AGY_AUTO_COMPACT_WINDOW ||
+      process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW ||
+      0
+  );
+  if (Number.isFinite(envVal) && envVal > 0 && (!catalogSize || envVal < catalogSize)) {
+    return envVal;
+  }
+  return catalogSize;
 }
 
 function formatContext(data) {
@@ -377,7 +487,8 @@ function formatContext(data) {
     return `${C_MUTED}ctx: --${RESET}`;
   }
 
-  const size = Number(cw.context_window_size || cw.size || 0);
+  const catalogSize = Number(cw.context_window_size || cw.size || 0);
+  const size = resolveContextBudget(catalogSize);
   let usedPct = null;
 
   if (cw.used_percentage !== undefined && cw.used_percentage !== null) {
@@ -404,7 +515,7 @@ function formatContext(data) {
     }
   }
 
-  if (usedPct === null && usedTokens !== null && size > 0) {
+  if (usedTokens !== null && size > 0 && (usedPct === null || size !== catalogSize)) {
     usedPct = (usedTokens / size) * 100;
   }
   if (usedTokens === null && usedPct !== null && size > 0) {
@@ -422,11 +533,130 @@ function formatContext(data) {
   if (usedTokens !== null && Number.isFinite(usedTokens) && size > 0) {
     suffix = ` ${C_UNIT}(${RESET}${renderTokenPair(usedTokens, size)}${C_UNIT})${RESET}`;
   } else if (usedTokens !== null && Number.isFinite(usedTokens)) {
-    const u = formatTokenCount(usedTokens);
-    suffix = ` ${C_UNIT}(${RESET}${BOLD}${u.num}${RESET}${C_UNIT}${u.unit})${RESET}`;
+    suffix = ` ${C_UNIT}(${RESET}${renderTokenWeighted(usedTokens, BOLD, C_UNIT)}${C_UNIT})${RESET}`;
   }
 
   return `${bar} ${pctColor}${pctInt}${RESET}${C_UNIT}%${RESET}${suffix}`;
+}
+
+// --- Per-call I/O tokens (cache / in / out) & Cache Hit Ratio ---
+function firstFinite(...vals) {
+  for (const v of vals) {
+    if (v !== undefined && v !== null && v !== '') {
+      const n = Number(v);
+      if (Number.isFinite(n)) return n;
+    }
+  }
+  return null;
+}
+
+function extractIoStats(data) {
+  const cw = data.context_window && typeof data.context_window === 'object' ? data.context_window : {};
+  const cu =
+    (cw.current_usage && typeof cw.current_usage === 'object' && cw.current_usage) ||
+    (data.current_usage && typeof data.current_usage === 'object' && data.current_usage) ||
+    (data.usage && typeof data.usage === 'object' && data.usage) ||
+    {};
+
+  const cacheRead = firstFinite(
+    cu.cache_read_input_tokens,
+    cu.cache_read_tokens,
+    cu.cached_tokens,
+    cw.cache_read_input_tokens,
+    data.cache_read_input_tokens
+  );
+
+  const rawInput = firstFinite(
+    cu.input_tokens,
+    cu.uncached_input_tokens,
+    cw.last_input_tokens,
+    data.input_tokens
+  );
+  const cacheCreation = firstFinite(
+    cu.cache_creation_input_tokens,
+    cu.cache_creation_tokens,
+    cw.cache_creation_input_tokens,
+    data.cache_creation_input_tokens
+  );
+
+  let inTokens = null;
+  if (rawInput !== null || cacheCreation !== null) {
+    inTokens = (rawInput || 0) + (cacheCreation || 0);
+  }
+
+  const outTokens = firstFinite(
+    cu.output_tokens,
+    cw.total_output_tokens,
+    cw.output_tokens,
+    data.output_tokens
+  );
+
+  const parts = [];
+  if (cacheRead !== null && cacheRead > 0) {
+    parts.push(`${C_CACHE_L}cache${RESET} ${renderTokenWeighted(cacheRead, C_CACHE_V, C_CACHE_L)}`);
+  }
+  if (inTokens !== null) {
+    parts.push(`${C_IN_L}in${RESET} ${renderTokenWeighted(inTokens, C_IN_V, C_IN_L)}`);
+  }
+  if (outTokens !== null) {
+    parts.push(`${C_OUT_L}out${RESET} ${renderTokenWeighted(outTokens, C_OUT_V, C_OUT_L)}`);
+  }
+
+  return {
+    render: parts.join('  '),
+    cacheRead,
+    inTokens,
+    outTokens,
+  };
+}
+
+function formatCacheHit(data, ioStats) {
+  const pc = data.prompt_cache && typeof data.prompt_cache === 'object' ? data.prompt_cache : null;
+  const rawRatio = firstFinite(
+    pc && pc.hit_ratio,
+    pc && pc.hit_rate,
+    data.cache_hit_ratio,
+    data.cache_hit_rate
+  );
+  const rawPct = firstFinite(
+    pc && pc.hit_percentage,
+    data.cache_hit_percentage
+  );
+
+  let hitPct = null;
+  if (rawRatio !== null) {
+    hitPct = rawRatio <= 1 ? rawRatio * 100 : rawRatio;
+  } else if (rawPct !== null) {
+    hitPct = rawPct;
+  } else if (ioStats && ioStats.cacheRead !== null && ioStats.inTokens !== null) {
+    const denom = ioStats.cacheRead + ioStats.inTokens;
+    if (denom > 0) {
+      hitPct = (ioStats.cacheRead / denom) * 100;
+    }
+  }
+
+  if (hitPct === null || !Number.isFinite(hitPct)) return '';
+
+  const hitInt = clamp(Math.round(hitPct), 0, 100);
+  let valColor;
+  let unitColor;
+  if (hitInt >= 95) {
+    valColor = '\x1b[1m\x1b[32m';
+    unitColor = '\x1b[38;2;96;150;96m';
+  } else if (hitInt >= 80) {
+    valColor = '\x1b[1m\x1b[38;2;226;184;88m';
+    unitColor = '\x1b[38;2;150;122;58m';
+  } else {
+    valColor = '\x1b[1m\x1b[38;2;232;112;112m';
+    unitColor = '\x1b[38;2;152;74;74m';
+  }
+
+  let out = `${C_HIT_LABEL}hit${RESET} ${valColor}${hitInt}${RESET}${unitColor}%${RESET}`;
+  const isCold = (pc && pc.warm === false) || data.cache_warm === false;
+  if (isCold) {
+    out += ` ${unitColor}cold${RESET}`;
+  }
+  return out;
 }
 
 // --- Plan Tier, Quota Pools & Credits ---
@@ -601,28 +831,52 @@ function buildOutput(data) {
 
   // Line 2 components
   const planStr = formatPlanTier(data);
+  const ioStats = extractIoStats(data);
+  const ioStr = ioStats.render;
+  const hitStr = formatCacheHit(data, ioStats);
   const quotaItems = extractQuotaItems(data);
   const creditsStr = formatCredits(data);
 
+  function assembleLine2({ includeIo = true, includeHit = true, quotaMode = 'full', includeCredits = true } = {}) {
+    const detailItems = [];
+    if (quotaMode === 'full') {
+      detailItems.push(...quotaItems.map((q) => q.full));
+    } else if (quotaMode === 'compact') {
+      detailItems.push(...quotaItems.map((q) => q.compact));
+    } else if (quotaMode === 'primary') {
+      detailItems.push(...quotaItems.slice(0, 2).map((q) => q.compact));
+    }
+    if (includeCredits && creditsStr) detailItems.push(creditsStr);
+    const quotaDetail = detailItems.join(` ${DOT} `);
+    return joinGroups([
+      planStr,
+      includeIo ? ioStr : '',
+      includeHit ? hitStr : '',
+      quotaDetail,
+    ]);
+  }
+
   let line2 = '';
-  if (!planStr && quotaItems.length === 0 && !creditsStr) {
+  if (!planStr && !ioStr && !hitStr && quotaItems.length === 0 && !creditsStr) {
     line2 = `${C_MUTED}quota: /usage${RESET}`;
   } else {
-    const detailItems = quotaItems.map((q) => q.full);
-    if (creditsStr) detailItems.push(creditsStr);
-    const detailStr = detailItems.join(` ${DOT} `);
-    line2 = joinGroups([planStr, detailStr]);
+    line2 = assembleLine2({ includeIo: true, includeHit: true, quotaMode: 'full', includeCredits: true });
 
     // Graceful degradation on narrow terminals
     if (termCols > 0 && visualWidth(line2) > termCols && creditsStr) {
-      line2 = joinGroups([planStr, quotaItems.map((q) => q.full).join(` ${DOT} `)]);
+      line2 = assembleLine2({ includeIo: true, includeHit: true, quotaMode: 'full', includeCredits: false });
     }
     if (termCols > 0 && visualWidth(line2) > termCols && quotaItems.length > 0) {
-      line2 = joinGroups([planStr, quotaItems.map((q) => q.compact).join(` ${DOT} `)]);
+      line2 = assembleLine2({ includeIo: true, includeHit: true, quotaMode: 'compact', includeCredits: false });
     }
     if (termCols > 0 && visualWidth(line2) > termCols && quotaItems.length > 2) {
-      const primary = quotaItems.slice(0, 2).map((q) => q.compact).join(` ${DOT} `);
-      line2 = joinGroups([planStr, primary]);
+      line2 = assembleLine2({ includeIo: true, includeHit: true, quotaMode: 'primary', includeCredits: false });
+    }
+    if (termCols > 0 && visualWidth(line2) > termCols && ioStr) {
+      line2 = assembleLine2({ includeIo: false, includeHit: true, quotaMode: quotaItems.length > 2 ? 'primary' : 'compact', includeCredits: false });
+    }
+    if (termCols > 0 && visualWidth(line2) > termCols && hitStr) {
+      line2 = assembleLine2({ includeIo: false, includeHit: false, quotaMode: quotaItems.length > 2 ? 'primary' : 'compact', includeCredits: false });
     }
   }
 
