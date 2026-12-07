@@ -850,7 +850,7 @@ function formatCredits(data) {
 
   if (remaining === null || !Number.isFinite(remaining)) return '';
   const valStr = Number.isInteger(remaining) ? String(remaining) : remaining.toFixed(1).replace(/\.0$/, '');
-  return `${C_CREDITS_L}✦${RESET} ${C_CREDITS_V}${valStr}${RESET}`;
+  return `${C_CREDITS_L}Credits${RESET} ${C_CREDITS_V}${valStr}${RESET}`;
 }
 
 // --- Responsive two-row Swiss-grid assembly ---
@@ -888,7 +888,7 @@ function buildOutput(data) {
   const dirObj = formatDirectory(data);
   const dirFull = dirObj.render;
   const dirShortText = path.basename(dirObj.text) || dirObj.text;
-  const dirShort = `${C_DIR_PARENT}…/${RESET}${C_DIR}${dirShortText}${RESET}`;
+  const dirShort = `${C_DIR_PARENT}../${RESET}${C_DIR}${dirShortText}${RESET}`;
 
   const gitStr = getGitInfo(data);
   const modelObj = formatModel(data);
