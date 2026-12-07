@@ -534,7 +534,7 @@ function resolveContextBudget(catalogSize) {
 function formatContext(data) {
   const cw = data.context_window;
   if (!cw || typeof cw !== 'object') {
-    return `${C_MUTED}ctx: --${RESET}`;
+    return `${C_MUTED}ctx --${RESET}`;
   }
 
   const catalogSize = Number(cw.context_window_size || cw.size || 0);
@@ -999,9 +999,10 @@ function main() {
   }
 
   let data = {};
-  if (raw && raw.trim()) {
+  const cleanRaw = raw ? raw.replace(/^\uFEFF/, '').trim() : '';
+  if (cleanRaw) {
     try {
-      const parsed = JSON.parse(raw);
+      const parsed = JSON.parse(cleanRaw);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         data = parsed;
       }
